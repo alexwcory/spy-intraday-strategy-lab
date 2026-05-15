@@ -56,11 +56,11 @@ class BacktestEngine:
         equity_rows: list[dict[str, object]] = []
         trade_rows: list[dict[str, object]] = []
 
-        for i, bar in bars.iterrows():
+        execution_bars = bars[["timestamp", "open", "close"]].itertuples(index=False, name=None)
+        for i, (timestamp, open_value, close_value) in enumerate(execution_bars):
             desired_position = int(execution_targets.iloc[i])
-            open_price = float(bar["open"])
-            close_price = float(bar["close"])
-            timestamp = bar["timestamp"]
+            open_price = float(open_value)
+            close_price = float(close_value)
 
             if desired_position == 1 and shares == 0:
                 buy_price = apply_slippage(open_price, "BUY", self.config.slippage_bps)
@@ -69,26 +69,34 @@ class BacktestEngine:
                 if affordable_shares > 0:
                     notional = affordable_shares * buy_price
                     fee = transaction_fee(notional, self.config.transaction_cost_bps)
+                    slippage_impact = (buy_price - open_price) * affordable_shares
                     cash -= notional + fee
                     shares = affordable_shares
                     entry = {
                         "timestamp": timestamp,
                         "price": buy_price,
+                        "raw_price": open_price,
                         "shares": shares,
                         "total_cost": notional + fee,
                         "fee": fee,
+                        "slippage_impact": slippage_impact,
                     }
                     trade_rows.append(
                         {
                             "timestamp": timestamp,
                             "side": "BUY",
                             "price": buy_price,
+                            "raw_price": open_price,
                             "shares": shares,
                             "notional": notional,
                             "fee": fee,
+                            "slippage_impact": slippage_impact,
                             "cash_after": cash,
                             "pnl": np.nan,
+                            "gross_pnl": np.nan,
                             "trade_return": np.nan,
+                            "gross_trade_return": np.nan,
+                            "holding_period_minutes": np.nan,
                         }
                     )
 
@@ -96,23 +104,34 @@ class BacktestEngine:
                 sell_price = apply_slippage(open_price, "SELL", self.config.slippage_bps)
                 notional = shares * sell_price
                 fee = transaction_fee(notional, self.config.transaction_cost_bps)
+                slippage_impact = (open_price - sell_price) * shares
                 proceeds = notional - fee
                 cash += proceeds
 
                 entry_cost = float(entry["total_cost"]) if entry else 0.0
+                entry_raw_price = float(entry["raw_price"]) if entry else sell_price
+                entry_timestamp = entry["timestamp"] if entry else timestamp
                 pnl = proceeds - entry_cost
+                gross_pnl = shares * (open_price - entry_raw_price)
                 trade_return = pnl / entry_cost if entry_cost else 0.0
+                gross_trade_return = (open_price / entry_raw_price) - 1.0 if entry_raw_price else 0.0
+                holding_period = (timestamp - entry_timestamp).total_seconds() / 60.0
                 trade_rows.append(
                     {
                         "timestamp": timestamp,
                         "side": "SELL",
                         "price": sell_price,
+                        "raw_price": open_price,
                         "shares": shares,
                         "notional": notional,
                         "fee": fee,
+                        "slippage_impact": slippage_impact,
                         "cash_after": cash,
                         "pnl": pnl,
+                        "gross_pnl": gross_pnl,
                         "trade_return": trade_return,
+                        "gross_trade_return": gross_trade_return,
+                        "holding_period_minutes": holding_period,
                     }
                 )
                 shares = 0
@@ -139,12 +158,17 @@ class BacktestEngine:
                 "timestamp",
                 "side",
                 "price",
+                "raw_price",
                 "shares",
                 "notional",
                 "fee",
+                "slippage_impact",
                 "cash_after",
                 "pnl",
+                "gross_pnl",
                 "trade_return",
+                "gross_trade_return",
+                "holding_period_minutes",
             ],
         )
         metrics = calculate_metrics(equity_curve, trades)

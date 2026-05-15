@@ -2,8 +2,15 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.matplotlib-cache/
 .DS_Store
 
 data/processed/*
 !data/processed/.gitkeep
+!data/processed/figures/
+data/processed/figures/*
+!data/processed/figures/.gitkeep
+!data/processed/reports/
+data/processed/reports/*
+!data/processed/reports/.gitkeep
 data/raw/*.csv

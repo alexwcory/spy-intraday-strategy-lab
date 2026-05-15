@@ -9,3 +9,4 @@ PROCESSED_DATA_DIR = DATA_DIR / "processed"
 
 MARKET_TIMEZONE = "America/New_York"
 DEFAULT_CLEANED_PARQUET = PROCESSED_DATA_DIR / "spy_intraday_cleaned.parquet"
+REPORTS_DATA_DIR = PROCESSED_DATA_DIR / "reports"

@@ -6,9 +6,19 @@ import argparse
 import json
 from pathlib import Path
 
-from spy_lab.backtesting import BacktestConfig, BacktestEngine
-from spy_lab.config import DEFAULT_CLEANED_PARQUET, PROCESSED_DATA_DIR, RAW_DATA_DIR
+from spy_lab.backtesting import (
+    BacktestConfig,
+    BacktestEngine,
+    buy_and_hold_benchmark,
+    calculate_signal_diagnostics,
+    calculate_trade_diagnostics,
+    cash_benchmark,
+    filter_by_date,
+    validate_accounting,
+)
+from spy_lab.config import DEFAULT_CLEANED_PARQUET, PROCESSED_DATA_DIR, RAW_DATA_DIR, REPORTS_DATA_DIR
 from spy_lab.data import ingest_csv_to_parquet, load_ohlcv_parquet
+from spy_lab.reporting import save_reporting_artifacts
 from spy_lab.strategies import MovingAverageCrossoverStrategy
 
 
@@ -33,6 +43,7 @@ def run_backtest(args: argparse.Namespace) -> int:
         return 1
 
     PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    REPORTS_DATA_DIR.mkdir(parents=True, exist_ok=True)
 
     parquet_path = Path(args.parquet)
     if args.force or not parquet_path.exists():
@@ -43,23 +54,54 @@ def run_backtest(args: argparse.Namespace) -> int:
         print(f"Using existing cleaned Parquet: {parquet_path}")
 
     data = load_ohlcv_parquet(parquet_path)
-    strategy = MovingAverageCrossoverStrategy(fast_window=args.fast_window, slow_window=args.slow_window)
-    engine = BacktestEngine(
-        BacktestConfig(
-            initial_cash=args.initial_cash,
-            transaction_cost_bps=args.transaction_cost_bps,
-            slippage_bps=args.slippage_bps,
-        )
-    )
-    result = engine.run(data, strategy)
+    data = filter_by_date(data, args.start_date, args.end_date)
+    if data.empty:
+        print("No rows remain after applying --start-date/--end-date filters.")
+        return 1
 
-    equity_path = PROCESSED_DATA_DIR / "equity_curve.csv"
-    trades_path = PROCESSED_DATA_DIR / "trades.csv"
-    metrics_path = PROCESSED_DATA_DIR / "metrics.json"
+    strategy = MovingAverageCrossoverStrategy(fast_window=args.fast_window, slow_window=args.slow_window)
+    config = BacktestConfig(
+        initial_cash=args.initial_cash,
+        transaction_cost_bps=args.transaction_cost_bps,
+        slippage_bps=args.slippage_bps,
+    )
+    engine = BacktestEngine(config)
+    result = engine.run(data, strategy)
+    zero_cost_result = BacktestEngine(
+        BacktestConfig(initial_cash=args.initial_cash, transaction_cost_bps=0.0, slippage_bps=0.0)
+    ).run(data, strategy)
+
+    signals = strategy.generate_signals(data)
+    accounting = validate_accounting(result, config)
+    trade_diagnostics = calculate_trade_diagnostics(result.trades, result.equity_curve)
+    signal_diagnostics = calculate_signal_diagnostics(signals)
+    benchmarks = {
+        "configured_strategy": result.metrics,
+        "zero_cost_strategy": zero_cost_result.metrics,
+        "buy_and_hold": buy_and_hold_benchmark(data, config),
+        "cash": cash_benchmark(config),
+    }
+
+    equity_path = REPORTS_DATA_DIR / "equity_curve.csv"
+    trades_path = REPORTS_DATA_DIR / "trades.csv"
+    metrics_path = REPORTS_DATA_DIR / "metrics.json"
+    benchmarks_path = REPORTS_DATA_DIR / "benchmarks.json"
+    accounting_path = REPORTS_DATA_DIR / "accounting_checks.json"
+    trade_diagnostics_path = REPORTS_DATA_DIR / "trade_diagnostics.json"
+    signal_diagnostics_path = REPORTS_DATA_DIR / "signal_diagnostics.json"
+    first_trades_path = REPORTS_DATA_DIR / "first_10_trades.csv"
+    last_trades_path = REPORTS_DATA_DIR / "last_10_trades.csv"
 
     result.equity_curve.to_csv(equity_path, index=False)
     result.trades.to_csv(trades_path, index=False)
     metrics_path.write_text(json.dumps(result.metrics, indent=2), encoding="utf-8")
+    benchmarks_path.write_text(json.dumps(benchmarks, indent=2), encoding="utf-8")
+    accounting_path.write_text(json.dumps(accounting, indent=2), encoding="utf-8")
+    trade_diagnostics_path.write_text(json.dumps(trade_diagnostics, indent=2), encoding="utf-8")
+    signal_diagnostics_path.write_text(json.dumps(signal_diagnostics, indent=2), encoding="utf-8")
+    result.trades.head(10).to_csv(first_trades_path, index=False)
+    result.trades.tail(10).to_csv(last_trades_path, index=False)
+    reporting_paths = save_reporting_artifacts(data, result, config, REPORTS_DATA_DIR)
 
     print("\nMetrics")
     print("-------")
@@ -69,10 +111,46 @@ def run_backtest(args: argparse.Namespace) -> int:
         else:
             print(f"{key}: {value}")
 
+    print("\nBenchmarks")
+    print("----------")
+    print(f"configured_strategy_total_return: {result.metrics['total_return']:.6f}")
+    print(f"zero_cost_strategy_total_return: {zero_cost_result.metrics['total_return']:.6f}")
+    print(f"buy_and_hold_total_return: {benchmarks['buy_and_hold']['total_return']:.6f}")
+    print("cash_total_return: 0.000000")
+
+    print("\nAccounting Checks")
+    print("-----------------")
+    for key, value in accounting.items():
+        print(f"{key}: {value}")
+
+    print("\nTrade Diagnostics")
+    print("-----------------")
+    for key, value in trade_diagnostics.items():
+        if isinstance(value, float):
+            print(f"{key}: {value:.6f}")
+        else:
+            print(f"{key}: {value}")
+
+    print("\nSignal Diagnostics")
+    print("------------------")
+    for key, value in signal_diagnostics.items():
+        if isinstance(value, float):
+            print(f"{key}: {value:.6f}")
+        else:
+            print(f"{key}: {value}")
+
     print("\nOutputs")
     print(f"equity_curve: {equity_path}")
     print(f"trades: {trades_path}")
     print(f"metrics: {metrics_path}")
+    print(f"benchmarks: {benchmarks_path}")
+    print(f"accounting_checks: {accounting_path}")
+    print(f"trade_diagnostics: {trade_diagnostics_path}")
+    print(f"signal_diagnostics: {signal_diagnostics_path}")
+    print(f"first_10_trades: {first_trades_path}")
+    print(f"last_10_trades: {last_trades_path}")
+    for name, path in reporting_paths.items():
+        print(f"{name}: {path}")
     return 0
 
 
@@ -92,6 +170,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--initial-cash", type=float, default=100_000.0)
     parser.add_argument("--transaction-cost-bps", type=float, default=1.0)
     parser.add_argument("--slippage-bps", type=float, default=1.0)
+    parser.add_argument("--start-date", type=str, default=None, help="Inclusive start timestamp/date filter.")
+    parser.add_argument("--end-date", type=str, default=None, help="Inclusive end timestamp/date filter.")
     return parser
 
 
